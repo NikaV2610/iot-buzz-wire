@@ -2,184 +2,183 @@
 
 Internet of Things · Team: Andi, Arian, Fabian, Nika
 
-## 1. Idea
+The Smart Buzz Wire is the classic buzz wire game, extended with IoT. An ESP32-C3 runs the game, a webcam tracks the handle and a web app shows every run live, stores it and ranks the players. All parts communicate via MQTT.
 
-A classic buzz wire game, extended with IoT:
+## 1. Vision
 
-- A new player presses the **red button** and scans an **RFID card**.
-- Every touch of the wire is counted as an **error**, the buzzer makes a sound.
-- A **webcam** tracks the **red tip** of the handle (live position).
-- Every run gets **points**: fast and clean wins.
-- A **web app** shows the game live, stores every run, shows the scoreboard and replays runs on the calibrated track, including the points where the wire was touched.
+At the start of the project (October 2026) we described our idea in the handout (`docs/SmartBuzzWireHandout.pdf`):
 
-## 2. Architecture
+- The score of every run is sent to a web application and shown on a leaderboard.
+- Players log in with an RFID card, so every score belongs to a player.
+- An LED strip on the game shows where the fastest run was, so the player can race against it.
+- A camera tracks a bright ball on the handle. The live position is shown in the web app on a virtual track and compared with the fastest run.
+- ESP, camera and web app exchange their data via MQTT.
 
-```
-ESP32-C3 (game)  --- game events, RFID --->  MQTT broker  --->  Web app (Hotwire.Web)  --->  Browser
-Camera (Python)  --- positions        --->   broker.emqx.io      Blazor + SQLite             live view, scoreboard, replay
-```
+Planned components: ESP32, LED strip, buzzer, RFID reader and tags, webcam, laptop or Raspberry Pi, MQTT broker.
 
-All parts only talk via MQTT. Nobody calls anybody else directly.
+## 2. First sketches
+
+**System sketch (October 2026)** – `docs/buzz-wire_datacommunication.drawio`. The game side with ESP32, LED strip, buzzer, wire, start/finish contact, RFID, button and tracking LED, the webcam on a laptop or Raspberry Pi, and broker, Python script and web page on a laptop.
+
+![First system sketch](images/buzz-wire_datacommunication.png)
+
+**Wiring sketch (November 2026)** – `docs/Verkabelung.drawio`. The metal loop on the handle is GND, the course wire and the start and stop contacts are GPIO inputs. This principle stayed until the end.
+
+![Wiring sketch](images/Verkabelung.png)
+
+**MQTT topics** – on the whiteboard we agreed on three topics: game data, position and RFID.
+
+## 3. Development
+
+| Date | Step |
+|---|---|
+| Oct. 2026 | Repository, handout, system sketch, first camera tracker (blue marker), first ESP code |
+| Nov. 2026 | Wiring diagram, hardware build, web app (database, players, scoreboard, track, MQTT) |
+| 23.11.2026 | All parts merged into one version, firmware ported to ESP-IDF 6.1 and ESP32-C3 |
+| 24.11.2026 | First full hardware test, fixes, points, calibration, collision points |
+| 05.12.2026 | Final data flow diagram |
+| 07.12.2026 | Presentation and live demo |
+
+Changes compared to the vision:
+
+| Vision | Final result |
+|---|---|
+| LED strip shows the fastest run | Removed, the best run is replayed in the web app instead |
+| Camera tracks a bright ball | Camera tracks the red tip of the handle |
+| ESP32 | ESP32-C3 SuperMini |
+| One button | Red button = new player, blue button = calibration |
+| Score = time | Points from time and errors |
+| Virtual track | Track is recorded with the camera (calibration run) |
+
+During the integration the single parts did not work together at first: different topics, the camera sent `null` without a marker, all runs were stored for the first player, the firmware used the pins of the classic ESP32, and the camera detected skin as red. These problems were fixed during the hardware test on 24.11.2026.
+
+## 4. Final system
+
+### Photos
+
+Game board with course wire and start/stop contacts, perfboard with ESP32-C3, RC522 reader and buttons, laptop with web app and camera window:
+
+![Setup](images/photo_setup_overview.jpg)
+
+Scanning the RFID card:
+
+![RFID scan](images/photo_rfid_scan.jpg)
+
+Live view during a run and replay with the collision points (red marks):
+
+![Live view](images/photo_live_view.jpg)
+
+![Replay](images/photo_replay_collisions.jpg)
+
+### Data flow
+
+![Data flow](images/buzz-wire_dataflow.png)
 
 | Part | Folder | Technology |
 |---|---|---|
 | Game firmware | `smart-buzz-wire/` | ESP32-C3 SuperMini, ESP-IDF 6.1, C |
 | Camera tracker | `camera-tracker/` | Python, OpenCV, paho-mqtt |
-| Web app | `Hotwire.Web/` | .NET 10, Blazor Server, Aspire, EF Core + SQLite, MQTTnet |
-| Test tool | `tools/fake_esp.py` | Python: simulates a whole run without hardware |
-| Wiring | `docs/Verkabelung.drawio` | draw.io |
+| Web app | `Hotwire.Web/` | .NET 10, Blazor Server, EF Core + SQLite, MQTTnet |
+| Test tool | `tools/fake_esp.py` | Python, simulates a run without hardware |
 
-## 3. Game flow
+### Game flow
 
-1. **Red button** – "new player": the ESP sends event 3 and waits for a card.
-2. **Scan card** – the card number goes to the RFID topic. The web app remembers it; the next runs belong to this player. Cards are only accepted after the red button.
-3. **Touch start contact** – errors = 0, event 0, the web app creates a new run. Touching start again during a run restarts it.
-4. **Touch the wire** – errors + 1, event 2. The web app counts it and stores **where** it happened (last camera position).
-5. **Touch stop contact** – event 1, the web app saves end time and duration. The same player can start again right away.
-6. The run gets its **points** and appears on the **scoreboard**; on the **Track** page it can be replayed.
+1. Red button: new player, the ESP waits for a card.
+2. Scan the card: the card number is sent on the RFID topic.
+3. Touch the start contact: errors = 0, the web app creates a new run.
+4. Touch the wire: errors + 1, the web app stores the camera position of the touch.
+5. Touch the stop contact: the web app saves the duration. The same player can start again.
 
-The ESP firmware is a small state machine:
+Firmware state machine (main loop every 10 ms, 300 ms lock against double counting):
 
 ```
 NO_PLAYER --red button--> SCAN --card--> READY --start--> RUNNING --stop--> READY
-any state (not running) --blue button--> CAL_WAIT --start--> CAL_RUN --stop--> back
+blue button --> CAL_WAIT --start--> CAL_RUN --stop--> back
 ```
 
-The serial console (`idf.py monitor`) shows the game, e.g. `START - errors: 0`, `Error! errors: 2`, `FINISH - player 996C075A, errors: 2`.
+### MQTT
 
-Every action has its own sound: card = two short beeps, start = rising melody, wire = low buzz, stop = fanfare, buttons = click.
-
-## 4. Scoring
-
-```
-points = 1000 - 10 x seconds - 10 x errors      (never below 0)
-```
-
-- One error costs as much as 1 second. In the test players made 20–30 errors per run, so a higher penalty (first idea: 50 per error) pushed almost every run to 0 points.
-- Examples: 20 s + 25 errors = **550**, 30 s + 10 errors = **600**, 15 s + 40 errors = **450**.
-- More points = better. Same points: the faster run wins.
-- The points are **calculated, not stored** (`Services/ScoreCalculator.cs`). Changing the numbers there changes the ranking of all runs at once, no database change needed.
-- The live view shows the points dropping while the clock runs.
-
-## 5. Calibration (record the track)
-
-1. Press the **blue button** – the ESP waits for the start contact (no player needed).
-2. Touch **start** – the ESP sends event 5, the web app starts recording camera positions.
-3. Follow the wire **slowly** to the stop contact (wire touches are not counted).
-4. Touch **stop** – the web app saves the path as a new track (`wwwroot/data/calibration.json` + database) and makes it active.
-5. Reload the **Track** page – the blue line is the new track. New runs belong to this track.
-
-Pressing the blue button again before start cancels the calibration.
-
-## 6. Hardware and wiring
-
-The metal loop on the handle is connected to **GND**. Start, stop and wire use the internal pull-up, so a contact pulls its pin LOW.
-The two button modules (blue, red) are powered with **3.3 V** and switch the pin HIGH, they use the internal pull-down.
-
-| Component | ESP32-C3 pin |
-|---|---|
-| Course wire | GPIO 10 |
-| Start contact | GPIO 21 |
-| Stop contact | GPIO 20 |
-| Cal button (blue) | GPIO 1 |
-| Player button (red) | GPIO 2 |
-| Buzzer (PWM, passive) | GPIO 0 |
-| RC522 SCK / MISO / MOSI | GPIO 4 / 5 / 6 |
-| RC522 SS | GPIO 7 (RST not connected, soft reset) |
-
-GPIO 8 and 9 are boot pins and stay free. GPIO 2 is also a boot pin; the ESP boots fine with the red button module on it. Logs go over the USB port (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG`), so GPIO 20/21 (RX/TX) can be used.
-
-## 7. MQTT interface
-
-Broker: `broker.emqx.io:1883` (public, no login – for testing only). Three topics, as planned on the whiteboard (GameData, Position, RFID):
+Broker `broker.emqx.io:1883`, topic prefix `hotwire/iot-buzz-wire/test/`.
 
 | Topic | From | Payload |
 |---|---|---|
-| `hotwire/iot-buzz-wire/test/game` | ESP | `{"deviceId":"buzzwire-esp32c3","eventType":0}` |
-| `hotwire/iot-buzz-wire/test/rfid` | ESP | `{"deviceId":"buzzwire-esp32c3","number":"996C075A"}` |
-| `hotwire/iot-buzz-wire/test/position` | Camera | `{"deviceId":"camera","x":412,"y":233,"width":640,"height":480}` |
+| `game` | ESP | `{"deviceId":"buzzwire-esp32c3","eventType":0}` |
+| `rfid` | ESP | `{"deviceId":"buzzwire-esp32c3","number":"996C075A"}` |
+| `position` | Camera | `{"deviceId":"camera","x":412,"y":233,"width":640,"height":480}` |
 
-### Game events
+eventType: 0 = start, 1 = stop, 2 = collision, 3 = new player, 5 = calibration.
 
-| eventType | Meaning | Sent when | Web app action |
-|---|---|---|---|
-| 0 | Start | start contact | new `GameRun` for the remembered card |
-| 1 | Stop | stop contact | set `EndTime`, `Duration`, `Completed` (or save calibration) |
-| 2 | Collision | wire touched | `Collisions + 1`, store a `CollisionPoint` (time, x, y) |
-| 3 | PlayerRegistration ("newPlayer") | red button | forget the old card, wait for a new one |
-| 5 | CalibrationSelected | start during calibration | start recording the track |
+### Wiring
 
-- One message = one event. The whiteboard had five `bool` fields; a single number is simpler and means the same.
-- `eventType` must be a **number**, it is read into the C# enum `GameEventType`.
-- No timestamp: the web app uses the time when the message arrives.
-- The card number is sent once on the RFID topic. The web app keeps it in memory (`LiveGameState.CurrentRfid`); after a restart of the web app the card has to be scanned again.
-
-### Positions
-
-About 10 messages per second, only when the red tip is visible. Stored only while a run is active (or recorded during a calibration).
-
-## 8. Camera tracking
-
-- OpenCV converts each frame to HSV and keeps only **strong red** (hue 0–7 and 170–180, saturation ≥ 140). Measured: red tip hue 1–5, skin hue 11–23, so skin is ignored.
-- The largest red blob gives x/y.
-- **Jump filter:** a detection more than 60 px away from the last good position is ignored, unless it stays there for 5 frames.
-- Camera number as argument: `python camera_tracker.py 2` (default 2 = external webcam on the test laptop).
-
-The web app cleans every path again before showing or saving it (`Services/TrackSmoothing.cs`): jump filter (120 px), median over 7 points (removes outliers), moving average over 5 points (smooths jitter). The display is mirrored left/right, because the camera looks at the course from the front.
-
-## 9. Web app
-
-| Page | Content |
+| Component | ESP32-C3 pin |
 |---|---|
-| **Home** | Live view: player, status, errors, running time, live points, camera status (updates by itself) |
-| **Scoreboard** | Ranking by points (podium + list), updates after every run |
-| **Track** | Calibrated track (blue), live dot (green) while playing, replay of the last or best run by points (red) with a red X where the wire was touched |
-| **Players** | Shows the last scanned card; an unknown card is filled into the form, so a new player only needs a name |
+| Course wire / start / stop | GPIO 10 / 21 / 20 (pull-up, loop = GND) |
+| Blue / red button | GPIO 1 / 2 (pull-down, modules on 3.3 V) |
+| Buzzer (PWM) | GPIO 0 |
+| RC522 SCK / MISO / MOSI / SS | GPIO 4 / 5 / 6 / 7 |
 
-The top bar shows the live status on every page. New database tables are created automatically on start (EF Core migrations, e.g. `CollisionPoints`).
+### Camera tracking
 
-## 10. How to run
+Each frame is converted to HSV and only strong red is kept (hue 0–7 and 170–180, saturation ≥ 140), so skin is ignored. The largest red area gives x/y. Jumps of more than 60 px are ignored. The web app smooths the path again (median and moving average).
 
-**Firmware**
+### Web app
 
-1. Enter WiFi name and password (2.4 GHz) in `smart-buzz-wire/main/include/config.h` – never commit them.
-2. In an ESP-IDF terminal:
-   ```
-   cd smart-buzz-wire
-   idf.py set-target esp32c3
-   idf.py -p COMx build flash monitor
-   ```
+Home shows the live run (player, errors, time, points, camera status). Scoreboard ranks all runs by points. Track shows the calibrated track and replays the last or best run with the collision points. Players assigns names to RFID cards.
 
-**Camera tracker**
+![Web app home](images/web_home.png)
+
+![Scoreboard](images/web_scoreboard.png)
+
+### Scoring and calibration
+
+```
+points = 1000 - 10 x seconds - 10 x errors   (minimum 0)
+```
+
+For the calibration the blue button is pressed and the track is followed slowly from start to stop. The web app saves the camera path as the new track.
+
+## 5. Team
+
+| Member | Tasks | Effort (estimated) |
+|---|---|---|
+| Fabian | Complete hardware (board, wire, contacts, handle, perfboard, soldering), help with the ESP code | ~40 h |
+| Nika | Camera tracking, wiring diagram, repository setup | ~30 h |
+| Arian | Web app, handout | ~50 h |
+| Andi | Integration of all parts, testing, ESP firmware, small hardware parts, documentation | ~50 h |
+
+All tests with the complete system were done together by the whole team.
+
+## 6. Presentation
+
+We did not use a PowerPoint. At the presentation we only showed the data flow diagram (`docs/buzz-wire_dataflow.drawio`) and explained the system with it. After that we did a live demo in front of the audience: new player, card scan, run with collisions, live view, scoreboard and replay.
+
+## 7. How to run
+
+Firmware (enter the WiFi data in `smart-buzz-wire/main/include/config.h` first):
+
+```
+cd smart-buzz-wire
+idf.py set-target esp32c3
+idf.py -p COMx build flash monitor
+```
+
+Camera tracker:
 
 ```
 pip install opencv-python numpy paho-mqtt
-python camera-tracker/camera_tracker.py
+python camera-tracker/camera_tracker.py [camera number]
 ```
-Press `q` in the camera window to quit.
 
-**Web app**
+Web app (then open http://localhost:5175):
 
 ```
 dotnet run --project Hotwire.Web/Hotwire.Web.Web
 ```
-Then open http://localhost:5175.
 
-**Without hardware:** `python tools/fake_esp.py <card> <errors>` sends a complete run (red button, card, start, errors, stop).
+Without hardware: `python tools/fake_esp.py <card> <errors>`. The hardware test checklist is in `docs/TestPlan.md`.
 
-## 11. Changes compared to the handout
+## 8. Limitations
 
-- **LED strip for the best run removed.** The best run is shown as a replay in the web app instead.
-- **ESP32 → ESP32-C3 SuperMini.** Pins and SPI host were adapted.
-- The camera tracks the **red tip** of the handle instead of a bright ball.
-- **Red button** for a new player, **blue button** for the calibration.
-- **Points** instead of time only (time and errors both count).
-
-## 12. Known limitations
-
-- **Run time is measured on the server** (arrival time of Start and Stop). With a normal WiFi this is accurate enough; after a connection drop it can be wrong.
-- The **public broker** can be read and written by anyone. For real use: own broker (e.g. Mosquitto) with login and TLS.
-- The remembered card is lost when the web app restarts.
-- A restarted run (start touched again) stays in the database as not completed; the scoreboard only shows completed runs.
-- Deleting a player also deletes all of his runs.
-- Bootstrap is loaded from a CDN, so the web app needs internet (it needs it for the broker anyway).
+- The run time is measured in the web app (arrival time of the messages).
+- The public broker is open to everyone. For real use an own broker with login and TLS is needed.
+- After a restart of the web app the card has to be scanned again.

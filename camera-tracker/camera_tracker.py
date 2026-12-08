@@ -13,9 +13,9 @@ MQTT_TOPIC = "hotwire/iot-buzz-wire/test/position"
 
 SEND_INTERVAL = 0.1  # 10 Nachrichten pro Sekunde
 
-# Camera number: 0 = first camera, 2 = external Logi C270 on Andi's laptop.
-# Other camera: python camera_tracker.py 1
-CAMERA_INDEX = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+# Camera number: 0 = first camera, 1 = external Logi C270 (used at the presentation).
+# Other camera: python camera_tracker.py 2
+CAMERA_INDEX = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 
 # Jump filter: a detection far away from the last good position is ignored
 # (e.g. skin or something red in the background for one moment).
